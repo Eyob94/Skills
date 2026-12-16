@@ -1,47 +1,61 @@
 ---
 name: block
-description: Use when I say /block start or /block end. This is a block of conversation. Any and all conversation that happens within a start and end of this block assumes its own memory which is preserved and any information from outside is imported. The block has its own scope where it can access information from outside but the outside can't access the information from inside.
+description: Opens or closes a scoped block of conversation with its own temporary memory. Inside a block, everything from outside is visible; once the block ends, nothing said inside it is used again.
+argument-hint: "[start|end]"
+arguments: [action]
+disable-model-invocation: true
+allowed-tools:
+  - Bash(mv */.mem/*)
+  - Bash(mv /tmp/claude-block/*)
+  - Read(**/.mem/*/**)
+  - Write(**/.mem/*/**)
+  - Edit(**/.mem/*/**)
+  - Read(//tmp/claude-block/**)
+  - Write(//tmp/claude-block/**)
+  - Edit(//tmp/claude-block/**)
+metadata:
+  state-dir: ./.mem/<session id> if ./.mem exists, else /tmp/claude-block/<session id>
+  state-file: variables (depth, i)
 ---
 
-# Args Required
+# Block
 
-- count: 1
-- possible values: [start, end]
-- fallback: Ask using question tool, and mention exactly "No start or end mentioned. Please choose one."
+`session-dir` is the path printed below. It is chosen this way:
+- If the current directory has a `.mem/` folder: `.mem/<session id>`.
+- Otherwise: `/tmp/claude-block/<session id>`.
 
-## Variables used in this skill
+The `variables` file holds two values:
+- `depth`: the number of blocks currently open.
+- `i`: the number of blocks ever opened in this session.
 
-- `session`: current session, set by the timestamp of the first invocation
-- `i`: count starting with 0, that gets incremented on each use.
-- `depth`: integer variable for counting a stack, starts at 0. Keeps track of open blocks and depth
-- `session-dir`: requires `session`. Expand to path /tmp/`session`
-- `variables-file`: requires `session` and `session-dir`. Expand to path `session-dir`/variables
+This state was read just before you saw this skill. The directory and the file are created if they are missing. Always use the printed `session-dir`; never pick a location yourself.
 
-## On Invocation
+```!
+if [ -d .mem ]; then d="$(pwd)/.mem/${CLAUDE_SESSION_ID}"; else d="/tmp/claude-block/${CLAUDE_SESSION_ID}"; fi
+mkdir -p "$d"
+[ -f "$d/variables" ] || printf 'depth=0\ni=0\n' > "$d/variables"
+echo "session-dir: $d"
+echo "variables:"; cat "$d/variables"
+open=$(ls "$d" | grep -E '^[0-9]+\.mem$' | sort -n | tail -n 1)
+echo "latest open block file: ${open:-none}"
+```
 
-- Check if `session` is set, reuse it and read `variables-file`. Or else:
-  - set `session` to the current timestamp
-  - Create new `session-dir`
-  - Create new `variables-file`, that keeps track of the current value of `i` and `depth` as:
-  ```
-      depth=0
-      i=0
-  ```
+## Action: `$action`
+
+- **`start`**
+  1. Create `session-dir/<i>.mem` and write the block's opening context to it.
+  2. Increment both `i` and `depth`, and save both to `variables`.
+- **`end`**
+  1. If `depth` is 0, reply exactly `No open block.` and stop.
+  2. Take the latest open block file shown above.
+  3. From now on, disregard every point in it.
+  4. Rename it from `<n>.mem` to `<n>.closed.mem`.
+  5. Decrement `depth` and save it to `variables`.
+- **Anything else, including empty**
+  - Ask with the question tool, with the text exactly `No start or end mentioned. Please choose one.` and the options `start` and `end`.
+  - Then follow the chosen action.
 
 ## While a block is open (depth > 0)
 
-- After each reply, append a one-line summary of new facts and decisions to the latest open `.mem` file in `session-dir`
-- Don't write anything to persistent memory
-
-## Start
-
-- Create {`session-dir`/`i`.mem} and write the block's opening context to it
-- Increment both `i` and `depth`, update both in `variables-file`
-
-## End
-
-- If `depth` is 0, say "No open block." and stop
-- Take the highest-numbered `.mem` file in `session-dir` not ending in `.closed.mem`
-- From now on, disregard every point in it
-- Rename it from `n.mem` to `n.closed.mem`
-- Reduce `depth` by one, save to `variables-file`
+- After each reply, append a one-line summary of new facts and decisions to the latest open `.mem` file in `session-dir`.
+- Don't write anything to persistent memory.
